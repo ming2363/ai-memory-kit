@@ -159,6 +159,13 @@ function runRender({
       ...state.links.filter((item) => item.tool !== adapter.id),
       ...linkResult.activeLinks,
     ];
+    if (linkResult.createdDir) {
+      const createdDirs = Array.isArray(state.createdDirs) ? state.createdDirs : [];
+      if (!createdDirs.some((d) => d.path === linkResult.createdDir.path)) {
+        createdDirs.push(linkResult.createdDir);
+      }
+      state.createdDirs = createdDirs;
+    }
     conflicts.push(...linkResult.conflicts);
 
     renderedTools.push({

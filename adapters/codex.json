@@ -1,5 +1,5 @@
 {
   "id": "codex",
   "rulesFile": "$CODEX_HOME/AGENTS.md",
-  "skillsDir": "~/.codex/skills"
+  "skillsDir": "$CODEX_HOME/skills"
 }

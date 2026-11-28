@@ -30,7 +30,12 @@ function loadAdapters(kitRoot, { home, env = process.env }) {
   const result = new Map();
   for (const fileName of files) {
     const fullPath = path.join(adaptersDir, fileName);
-    const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+    } catch (err) {
+      throw new Error(`解析适配器配置失败：${fullPath}（${err.message}）`);
+    }
     if (
       !parsed ||
       typeof parsed.id !== 'string' ||

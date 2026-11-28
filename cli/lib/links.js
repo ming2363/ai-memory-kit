@@ -44,7 +44,11 @@ function applyToolSkillLinks({
   previousToolLinks = [],
   platform = process.platform,
 }) {
-  fs.mkdirSync(skillsDir, { recursive: true });
+  // 记录本次新建的目录（mkdirSync 递归模式返回最上层新建目录，目录已存在时返回 undefined）
+  const firstCreatedDir = fs.mkdirSync(skillsDir, { recursive: true });
+  const createdDir = firstCreatedDir
+    ? { path: path.resolve(skillsDir), top: path.resolve(firstCreatedDir) }
+    : null;
 
   const symlinkType = platform === 'win32' ? 'junction' : 'dir';
   const prevLinkMap = new Map(
@@ -131,7 +135,42 @@ function applyToolSkillLinks({
     activeLinks,
     conflicts,
     removedLinks,
+    createdDir,
   };
+}
+
+// 卸载时删除 install 新建且已为空的 skills 目录，并向上清理到当时新建的最上层目录
+function removeCreatedEmptyDirs(createdDirs) {
+  const removed = [];
+  for (const item of createdDirs || []) {
+    if (!item || typeof item.path !== 'string') {
+      continue;
+    }
+    const top = path.resolve(item.top || item.path);
+    let current = path.resolve(item.path);
+    while (current === top || current.startsWith(`${top}${path.sep}`)) {
+      let entries;
+      try {
+        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!stat || !stat.isDirectory()) {
+          break;
+        }
+        entries = fs.readdirSync(current);
+      } catch {
+        break;
+      }
+      if (entries.length > 0) {
+        break;
+      }
+      fs.rmdirSync(current);
+      removed.push(current);
+      if (current === top) {
+        break;
+      }
+      current = path.dirname(current);
+    }
+  }
+  return { removed };
 }
 
 // 卸载时只删除 state.json 中记录的符号链接；若有 previousTarget 则恢复指向原目标，绝不删除真实目录
@@ -167,4 +206,5 @@ module.exports = {
   planToolSkillLinks,
   applyToolSkillLinks,
   removeRecordedLinks,
+  removeCreatedEmptyDirs,
 };

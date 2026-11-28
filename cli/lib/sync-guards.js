@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { normalizeRemoteUrl, readRepoId } = require('./memory');
 const { scanFilesForSecrets } = require('./secrets');
@@ -248,8 +249,8 @@ async function verifyLocalGitIdentity({ memoryPath, gitEnv, runGit }) {
   };
 }
 
-// 递归扫描记忆库目录树，检查是否存在嵌套 .git 或指向记忆库外部的软链接
-function scanDirectoryHazards(canonicalMemoryPath) {
+// 递归扫描记忆库目录树，检查是否存在嵌套 .git 或指向记忆库外部的软链接（跳过被 .gitignore 忽略的路径）
+function scanDirectoryHazards(canonicalMemoryPath, { ignoredPaths = new Set() } = {}) {
   const nestedGitPaths = [];
   const externalSymlinks = [];
 
@@ -269,6 +270,10 @@ function scanDirectoryHazards(canonicalMemoryPath) {
 
       const fullPath = path.join(currentDir, entry.name);
       const relPosix = path.relative(canonicalMemoryPath, fullPath).split(path.sep).join('/');
+      // 被忽略的文件或目录不会进入提交，不再检查也不再向下遍历
+      if (ignoredPaths.has(relPosix)) {
+        continue;
+      }
       const lstat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
       if (!lstat) {
         continue;
@@ -373,8 +378,47 @@ async function inspectWorkspaceChanges({
 }) {
   const canonicalMemoryPath = fs.realpathSync(memoryPath);
 
-  // 1. 检查嵌套 .git 与外部软链接
-  const hazards = scanDirectoryHazards(canonicalMemoryPath);
+  // 0. 暂存区中已有白名单外条目时直接阻断（提交会带上整个暂存区，不替用户取消暂存）
+  const stagedRes = await runGit(['diff', '--cached', '--name-only', '--no-renames', '-z'], {
+    cwd: canonicalMemoryPath,
+    env: gitEnv,
+  });
+  if (stagedRes.status !== 0) {
+    return {
+      ok: false,
+      code: 'GIT_STATUS_FAILED',
+      message: `无法读取暂存区状态：${stagedRes.stderr.trim()}`,
+    };
+  }
+  const stagedUnwhitelisted = stagedRes.stdout
+    .split('\0')
+    .filter(Boolean)
+    .filter((p) => !isWhitelistedPath(p))
+    .sort();
+  if (stagedUnwhitelisted.length > 0) {
+    return {
+      ok: false,
+      code: 'STAGED_UNWHITELISTED',
+      stagedUnwhitelisted,
+      unwhitelistedFiles: stagedUnwhitelisted,
+      message: `暂存区中有白名单以外的文件，本轮不同步：${stagedUnwhitelisted.join(', ')}`,
+    };
+  }
+
+  // 1. 检查嵌套 .git 与外部软链接（只覆盖 git 会跟踪的路径，跳过被忽略的目录）
+  const ignoredRes = await runGit(
+    ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
+    { cwd: canonicalMemoryPath, env: gitEnv }
+  );
+  const ignoredPaths = new Set(
+    ignoredRes.status === 0
+      ? ignoredRes.stdout
+          .split('\0')
+          .filter(Boolean)
+          .map((p) => p.replace(/\/+$/, ''))
+      : []
+  );
+  const hazards = scanDirectoryHazards(canonicalMemoryPath, { ignoredPaths });
   if (hazards.nestedGitPaths.length > 0) {
     return {
       ok: false,
@@ -543,7 +587,167 @@ async function inspectWorkspaceChanges({
   };
 }
 
+// 推送前检查 <远端 sha>..HEAD 之间待推送提交涉及的文件（白名单、单文件大小、嵌套仓库、外部软链接、二进制与密钥）
+async function inspectOutgoingCommits({
+  memoryPath,
+  gitEnv,
+  runGit,
+  remoteSha = '',
+  env = process.env,
+  secretScanOptions = {},
+}) {
+  const canonicalMemoryPath = fs.realpathSync(memoryPath);
+  const opts = { cwd: canonicalMemoryPath, env: gitEnv };
+
+  // 1. 列出待推送提交改动的路径；远端分支不存在时以 HEAD 中全部文件为准
+  const listRes = remoteSha
+    ? await runGit(['diff', '--name-only', '--no-renames', '-z', remoteSha, 'HEAD'], opts)
+    : await runGit(['ls-tree', '-r', '--name-only', '-z', 'HEAD'], opts);
+  if (listRes.status !== 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_LIST_FAILED',
+      files: [],
+      message: `无法读取待推送提交的文件列表：${listRes.stderr.trim()}`,
+    };
+  }
+  const changedPaths = [...new Set(listRes.stdout.split('\0').filter(Boolean))].sort();
+  if (changedPaths.length === 0) {
+    return { ok: true, files: [] };
+  }
+
+  const unwhitelisted = changedPaths.filter((p) => !isWhitelistedPath(p));
+  if (unwhitelisted.length > 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_UNWHITELISTED',
+      files: unwhitelisted,
+      message: `待推送提交中包含白名单以外的文件，已停止推送并保留本地提交：${unwhitelisted.join(', ')}`,
+    };
+  }
+
+  // 2. 读取 HEAD 中这些文件的类型、大小与对象哈希（已删除的路径不在 HEAD 中，跳过）
+  const treeRes = await runGit(['ls-tree', '-r', '-l', '-z', 'HEAD'], opts);
+  if (treeRes.status !== 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_LIST_FAILED',
+      files: [],
+      message: `无法读取 HEAD 文件树：${treeRes.stderr.trim()}`,
+    };
+  }
+  const changedSet = new Set(changedPaths);
+  const entries = [];
+  for (const record of treeRes.stdout.split('\0')) {
+    const tabIdx = record.indexOf('\t');
+    if (tabIdx === -1) {
+      continue;
+    }
+    const relPath = record.slice(tabIdx + 1);
+    if (!changedSet.has(relPath)) {
+      continue;
+    }
+    const [mode, type, sha, size] = record.slice(0, tabIdx).trim().split(/\s+/);
+    entries.push({ relPath, mode, type, sha, size: Number.parseInt(size, 10) });
+  }
+
+  const nested = entries.filter((e) => e.mode === '160000' || e.type === 'commit').map((e) => e.relPath);
+  if (nested.length > 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_NESTED_GIT',
+      files: nested,
+      message: `待推送提交中包含嵌套仓库，已停止推送并保留本地提交：${nested.join(', ')}`,
+    };
+  }
+
+  const externalLinks = [];
+  for (const entry of entries.filter((e) => e.mode === '120000')) {
+    const targetRes = await runGit(['cat-file', 'blob', entry.sha], opts);
+    const target = targetRes.status === 0 ? targetRes.stdout : '';
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(entry.relPath), target));
+    if (!target || path.posix.isAbsolute(target) || resolved === '..' || resolved.startsWith('../')) {
+      externalLinks.push(entry.relPath);
+    }
+  }
+  if (externalLinks.length > 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_EXTERNAL_SYMLINK',
+      files: externalLinks,
+      message: `待推送提交中包含指向记忆库外部的软链接，已停止推送并保留本地提交：${externalLinks.join(', ')}`,
+    };
+  }
+
+  const blobs = entries.filter((e) => e.type === 'blob' && e.mode !== '120000');
+  const oversized = blobs.filter((e) => e.size > MAX_SINGLE_FILE_BYTES).map((e) => e.relPath);
+  if (oversized.length > 0) {
+    return {
+      ok: false,
+      code: 'OUTGOING_FILE_TOO_LARGE',
+      files: oversized,
+      message: `待推送提交中有超过 1 MB 的文件，已停止推送并保留本地提交：${oversized.join(', ')}`,
+    };
+  }
+
+  // 3. 把 HEAD 中这些文件的内容导出到临时目录后做二进制与密钥扫描
+  const scanRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-memory-outgoing-'));
+  try {
+    const binaries = [];
+    const scanFiles = [];
+    for (const entry of blobs) {
+      const blobRes = await runGit(['cat-file', 'blob', entry.sha], opts);
+      if (blobRes.status !== 0) {
+        return {
+          ok: false,
+          code: 'OUTGOING_LIST_FAILED',
+          files: [entry.relPath],
+          message: `无法读取待推送文件内容：${entry.relPath}`,
+        };
+      }
+      if (!entry.relPath.startsWith('skills/') && blobRes.stdout.slice(0, 8192).includes('\0')) {
+        binaries.push(entry.relPath);
+        continue;
+      }
+      const dest = path.join(scanRoot, ...entry.relPath.split('/'));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, blobRes.stdout, 'utf8');
+      scanFiles.push(entry.relPath);
+    }
+    if (binaries.length > 0) {
+      return {
+        ok: false,
+        code: 'OUTGOING_UNEXPECTED_BINARY',
+        files: binaries,
+        message: `待推送提交中 skills/ 以外出现二进制文件，已停止推送并保留本地提交：${binaries.join(', ')}`,
+      };
+    }
+
+    const secretResult = scanFilesForSecrets({
+      memoryRoot: scanRoot,
+      relativeFiles: scanFiles,
+      env,
+      ...secretScanOptions,
+    });
+    if (secretResult.findings.length > 0) {
+      const summary = secretResult.findings.map((f) => `${f.file}:${f.line}`).join(', ');
+      return {
+        ok: false,
+        code: 'OUTGOING_SECRET_DETECTED',
+        files: [...new Set(secretResult.findings.map((f) => f.file))],
+        secretFindings: secretResult.findings,
+        message: `待推送提交中检测到疑似密钥，已停止推送并保留本地提交：${summary}`,
+      };
+    }
+  } finally {
+    fs.rmSync(scanRoot, { recursive: true, force: true });
+  }
+
+  return { ok: true, files: changedPaths };
+}
+
 module.exports = {
+  inspectOutgoingCommits,
   MAX_SINGLE_FILE_BYTES,
   MAX_ADDED_OR_MODIFIED,
   MAX_DELETED,

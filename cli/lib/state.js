@@ -20,7 +20,16 @@ function readLocalConfig(home) {
   if (!fs.existsSync(filePath)) {
     return null;
   }
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  return parseJsonFileOrThrow(filePath);
+}
+
+// 读取并解析 JSON 文件；解析失败时抛出带文件路径的错误
+function parseJsonFileOrThrow(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    throw new Error(`解析 JSON 文件失败：${filePath}（${err.message}）`);
+  }
 }
 
 // 写入本机安装配置 local.json
@@ -50,7 +59,7 @@ function readState(home) {
     return empty;
   }
 
-  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  const raw = parseJsonFileOrThrow(filePath);
   const state = {
     imported: Array.isArray(raw.imported) ? raw.imported : [],
     rewritten: raw.rewritten && typeof raw.rewritten === 'object' ? raw.rewritten : {},
@@ -61,6 +70,10 @@ function readState(home) {
   };
   if (raw.sync && typeof raw.sync === 'object' && !Array.isArray(raw.sync)) {
     state.sync = raw.sync;
+  }
+  // install 新建的 skills 目录记录（仅在存在时保留，供 uninstall 清理空目录）
+  if (Array.isArray(raw.createdDirs) && raw.createdDirs.length > 0) {
+    state.createdDirs = raw.createdDirs;
   }
   return state;
 }

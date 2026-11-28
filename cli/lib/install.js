@@ -13,6 +13,7 @@ const { registerLaunchdJob } = require('./launchd');
 const { runRender } = require('./render');
 const { runDoctor } = require('./doctor');
 const { installExternalSkills } = require('./external-skills');
+const { runUninstall } = require('./uninstall');
 
 // 统一构造带 GIT_TERMINAL_PROMPT=0 与 LC_ALL=C 的安全 Git 子进程环境变量
 function buildBaseGitEnv(env = process.env, ceilingDir) {
@@ -263,40 +264,64 @@ function runInstall({
     branch: identity.branch,
     repoId: identity.repoId,
   };
-  writeLocalConfig(home, localConfig);
 
   const adapters = getEnabledAdapters(localConfig.kitPath, identity.memoryConfig.tools, {
     home,
     env,
   });
   const stateBeforeRender = readState(home);
-  const permissionResult = applyToolPermissions({
-    adapters,
-    memoryPath: localConfig.memoryPath,
-    home,
-    previousPermissions: stateBeforeRender.permissions,
-  });
-  stateBeforeRender.permissions = permissionResult.permissions;
-  writeState(home, stateBeforeRender);
+  const importedBefore = [...stateBeforeRender.imported];
+  let permissionResult;
+  let renderResult;
+  let externalResult;
+  let launchdResult;
+  try {
+    permissionResult = applyToolPermissions({
+      adapters,
+      memoryPath: localConfig.memoryPath,
+      home,
+      previousPermissions: stateBeforeRender.permissions,
+    });
+    stateBeforeRender.permissions = permissionResult.permissions;
+    writeState(home, stateBeforeRender);
 
-  const renderResult = runRender({
-    home,
-    env,
-    kitPath: localConfig.kitPath,
-    memoryPath: localConfig.memoryPath,
-    force,
-    platform,
-  });
-  const externalResult = installExternalSkills({ memoryRoot: localConfig.memoryPath, kitPath: localConfig.kitPath, home, env, ask, execCommand, stdout });
+    renderResult = runRender({
+      home,
+      env,
+      kitPath: localConfig.kitPath,
+      memoryPath: localConfig.memoryPath,
+      force,
+      platform,
+    });
+    externalResult = installExternalSkills({ memoryRoot: localConfig.memoryPath, kitPath: localConfig.kitPath, home, env, ask, execCommand, stdout });
 
-  const launchdResult = registerLaunchdJob({
-    kitPath: localConfig.kitPath,
-    home,
-    intervalMinutes: identity.intervalMinutes,
-    platform,
-    env,
-    launchctlRunner,
-  });
+    launchdResult = registerLaunchdJob({
+      kitPath: localConfig.kitPath,
+      home,
+      intervalMinutes: identity.intervalMinutes,
+      platform,
+      env,
+      launchctlRunner,
+    });
+  } catch (err) {
+    // 首次安装中途失败：按 state.json 记录回滚已做的改动，保留 import 记录，不留半装状态；
+    // 已有安装时不回滚（避免破坏上一次成功的安装），改动均已记录在 state.json 中可由 uninstall 撤销
+    if (!existingLocal) {
+      try {
+        runUninstall({ home, platform, env, launchctlRunner });
+        const rolledBack = readState(home);
+        rolledBack.imported = importedBefore;
+        writeState(home, rolledBack);
+        err.message = `${err.message}\n安装未完成，已回滚本次改动`;
+      } catch (rollbackErr) {
+        err.message = `${err.message}\n安装未完成，回滚失败：${rollbackErr.message}`;
+      }
+    }
+    throw err;
+  }
+
+  // 全部步骤成功后才写入 local.json，避免失败时留下半装状态（后台同步依赖 local.json 才会运行）
+  writeLocalConfig(home, localConfig);
 
   const doctorReport = runDoctor({
     home,

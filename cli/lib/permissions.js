@@ -44,6 +44,19 @@ function hasClaudeDirPermission(settingsPath, dirPath) {
   }
 }
 
+// 读取并解析 Claude settings.json；解析失败时抛出带文件路径的错误
+function readClaudeSettingsOrThrow(settingsPath) {
+  const rawText = fs.readFileSync(settingsPath, 'utf8');
+  if (rawText.trim() === '') {
+    return {};
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(`解析 Claude 配置文件失败：${settingsPath}（${err.message}）`);
+  }
+}
+
 // 将记忆库目录加入 Claude settings.json 的 permissions.additionalDirectories
 function ensureClaudeDirPermission(settingsPath, dirPath, { home }) {
   if (!fs.existsSync(settingsPath)) {
@@ -68,8 +81,7 @@ function ensureClaudeDirPermission(settingsPath, dirPath, { home }) {
     };
   }
 
-  const rawText = fs.readFileSync(settingsPath, 'utf8');
-  const parsed = rawText.trim() === '' ? {} : JSON.parse(rawText);
+  const parsed = readClaudeSettingsOrThrow(settingsPath);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Claude 配置文件顶层必须是 JSON 对象：${settingsPath}`);
   }
@@ -355,12 +367,21 @@ function locateCodexWritableRoots(text) {
   let tableHeaderStart = -1;
   let tableBodyStart = -1;
   let tableEnd = text.length;
+  let seenAnyHeader = false;
+  const rootDefinitionRe = new RegExp(
+    `^\\s*(?:"${CODEX_TABLE_NAME}"|'${CODEX_TABLE_NAME}'|${CODEX_TABLE_NAME})\\s*[.=]`
+  );
 
   for (const line of lines) {
     const atTopLevel = lexState.inString === null && lexState.bracketDepth === 0;
     if (atTopLevel) {
+      // 根表中用内联表或点号键定义过该表时，再追加 [表头] 会产生非法 TOML
+      if (!seenAnyHeader && rootDefinitionRe.test(line.content)) {
+        return { tableFound: false, conflictingDefinition: true };
+      }
       const headerMatch = /^\s*(\[\[?([^\]]+?)\]?\])\s*(?:#.*)?$/.exec(line.content);
       if (headerMatch) {
+        seenAnyHeader = true;
         const fullBracket = headerMatch[1];
         const isArrayTable = fullBracket.startsWith('[[');
         const name = headerMatch[2].trim();
@@ -437,6 +458,15 @@ function locateCodexWritableRoots(text) {
   };
 }
 
+// 定位 writable_roots；解析失败时抛出带文件路径的错误
+function locateCodexWritableRootsOrThrow(text, tomlPath) {
+  try {
+    return locateCodexWritableRoots(text);
+  } catch (err) {
+    throw new Error(`解析 Codex 配置文件失败：${tomlPath}（${err.message}）`);
+  }
+}
+
 // 检查 Codex config.toml 的 [sandbox_workspace_write].writable_roots 是否已包含 dirPath
 function hasCodexWritableRoot(tomlPath, dirPath) {
   if (!tomlPath || !fs.existsSync(tomlPath)) {
@@ -477,7 +507,12 @@ function ensureCodexWritableRoot(tomlPath, dirPath, { home }) {
   }
 
   const existing = fs.readFileSync(tomlPath, 'utf8');
-  const loc = locateCodexWritableRoots(existing);
+  const loc = locateCodexWritableRootsOrThrow(existing, tomlPath);
+  if (loc.conflictingDefinition) {
+    throw new Error(
+      `${tomlPath} 已用内联表或点号键定义 ${CODEX_TABLE_NAME}，无法自动修改，请手动在其中加入 ${CODEX_KEY_NAME} = [${encodedDir}]`
+    );
+  }
 
   // 情况 2：表不存在 -> 备份并在末尾新建表
   if (!loc.tableFound) {
@@ -679,6 +714,32 @@ function applyToolPermissions({ adapters, memoryPath, home, previousPermissions 
     }
     configuredTools.push(toolId);
   };
+
+  // 预检：先解析全部待修改的配置文件，任一失败则在改动任何文件之前抛错
+  for (const adapter of adapters || []) {
+    if (!adapter || !adapter.toolDir || !fs.existsSync(adapter.toolDir)) {
+      continue;
+    }
+    if (adapter.id === 'claude-code') {
+      const settingsPath = getClaudeSettingsPath(adapter.toolDir);
+      if (fs.existsSync(settingsPath)) {
+        const parsed = readClaudeSettingsOrThrow(settingsPath);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error(`Claude 配置文件顶层必须是 JSON 对象：${settingsPath}`);
+        }
+      }
+    } else if (adapter.id === 'codex') {
+      const tomlPath = getCodexConfigTomlPath(adapter.toolDir);
+      if (fs.existsSync(tomlPath)) {
+        const loc = locateCodexWritableRootsOrThrow(fs.readFileSync(tomlPath, 'utf8'), tomlPath);
+        if (loc.conflictingDefinition) {
+          throw new Error(
+            `${tomlPath} 已用内联表或点号键定义 ${CODEX_TABLE_NAME}，无法自动修改，请手动在其中加入 ${CODEX_KEY_NAME} = [${JSON.stringify(memoryPath)}]`
+          );
+        }
+      }
+    }
+  }
 
   for (const adapter of adapters || []) {
     if (!adapter || !adapter.toolDir || !fs.existsSync(adapter.toolDir)) {

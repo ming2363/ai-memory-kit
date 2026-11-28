@@ -13,7 +13,9 @@ const {
   verifyRepoIdentity,
   verifyLocalGitIdentity,
   inspectWorkspaceChanges,
+  inspectOutgoingCommits,
 } = require('./sync-guards');
+const { getLaunchdLogPath } = require('./launchd');
 const { readLocalConfig, readState, writeState } = require('./state');
 const { runRender } = require('./render');
 
@@ -169,6 +171,29 @@ function isAuthFailure(stderr) {
   );
 }
 
+// 判断 pull 失败是否因为工作区存在未提交改动（与网络无关）
+function isDirtyWorktreeFailure(stderr) {
+  return /cannot pull with rebase|cannot rebase|unstaged changes|uncommitted changes|would be overwritten|Please commit or stash|Your local changes/i.test(
+    String(stderr || '')
+  );
+}
+
+// launchd 标准输出日志超过上限时截断，避免无限增长
+const LAUNCHD_LOG_MAX_BYTES = 1024 * 1024;
+function truncateLaunchdLogIfNeeded(home, maxBytes = LAUNCHD_LOG_MAX_BYTES) {
+  try {
+    const logPath = getLaunchdLogPath(home);
+    const stat = fs.statSync(logPath, { throwIfNoEntry: false });
+    if (stat && stat.isFile() && stat.size > maxBytes) {
+      fs.truncateSync(logPath, 0);
+      return true;
+    }
+  } catch {
+    // 截断失败不影响同步
+  }
+  return false;
+}
+
 // 读取 FETCH_HEAD 第一条记录的提交哈希
 function readFetchHeadSha(gitDir) {
   const fetchHeadPath = path.join(gitDir, 'FETCH_HEAD');
@@ -212,6 +237,7 @@ async function runSync({
   let lock = null;
 
   if (!dryRun) {
+    truncateLaunchdLogIfNeeded(home);
     lock = acquireSyncLock(home, { now: startedAt, ...lockOptions });
     if (!lock.acquired) {
       return {
@@ -526,15 +552,21 @@ async function runSync({
             GIT_COMMITTER_NAME: author.userName,
             GIT_COMMITTER_EMAIL: author.userEmail,
           };
+          // 只提交本轮白名单文件；不运行用户钩子、不做 GPG 签名，避免后台环境挂起
           const commitRes = await runGit(
             [
               '-c',
               `user.name=${author.userName}`,
               '-c',
               `user.email=${author.userEmail}`,
+              '-c',
+              'commit.gpgsign=false',
               'commit',
+              '--no-verify',
               '-m',
               commitMsg,
+              '--',
+              ...inspected.allChangedFiles,
             ],
             {
               cwd: canonicalMemoryPath,
@@ -595,6 +627,16 @@ async function runSync({
 
       if (/couldn't find remote ref/i.test(pullRes.stderr)) {
         remoteBranchMissing = true;
+      } else if (isDirtyWorktreeFailure(pullRes.stderr)) {
+        return finishFailure({
+          status: 'error',
+          stage: 'pull',
+          code: 'DIRTY_WORKTREE',
+          message: '工作区有未提交的改动，无法拉取',
+          issueKey: 'sync:dirty_worktree',
+          files: committedFiles,
+          unwhitelisted: unwhitelistedFiles,
+        });
       } else if (isAuthFailure(pullRes.stderr)) {
         return finishFailure({
           status: 'error',
@@ -654,6 +696,28 @@ async function runSync({
 
     let pushed = false;
     if (hasCommitsToPush) {
+      // 推送前对 <远端 sha>..HEAD 的全部待推送提交再过一遍内容闸（含非本工具产生的本地提交）
+      const outgoing = await inspectOutgoingCommits({
+        memoryPath: canonicalMemoryPath,
+        gitEnv,
+        runGit,
+        remoteSha: remoteHeadSha,
+        env,
+        secretScanOptions,
+      });
+      if (!outgoing.ok) {
+        return finishFailure({
+          status: 'blocked',
+          stage: 'push-guard',
+          code: outgoing.code,
+          message: outgoing.message,
+          issueKey: `push-guard:${outgoing.code}:${(outgoing.files || []).join(',')}`,
+          files: committedFiles,
+          unwhitelisted: unwhitelistedFiles,
+          secretFindings: outgoing.secretFindings,
+        });
+      }
+
       const privacy =
         privacyCheckCacheResult ||
         checkGitHubRepoPrivacy({
@@ -842,6 +906,9 @@ async function runSync({
 }
 
 module.exports = {
+  LAUNCHD_LOG_MAX_BYTES,
+  truncateLaunchdLogIfNeeded,
+  isDirtyWorktreeFailure,
   SYNC_TIMEOUT_MS,
   FORBIDDEN_GIT_FLAGS,
   createBoundedRunner,

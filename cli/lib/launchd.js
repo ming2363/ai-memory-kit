@@ -3,6 +3,7 @@
 const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { expandHome, getConfigDir } = require('./home');
 
 const LAUNCHD_LABEL = 'com.ai-memory-kit.sync';
 
@@ -21,15 +22,54 @@ function getLaunchAgentPlistPath(home) {
   return path.join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
 }
 
+// 返回 launchd 标准输出与标准错误日志路径 ~/.config/ai-memory-kit/launchd.log
+function getLaunchdLogPath(home) {
+  return path.join(getConfigDir(home), 'launchd.log');
+}
+
+// 在 PATH 中找第一个真实路径与 execPath 相同的 node，返回其未解析路径（如 /opt/homebrew/bin/node），
+// 避免写入 Homebrew Cellar 等带版本号、升级后会被清理的路径；找不到时回退 execPath
+function resolveStableNodePath({ execPath = process.execPath, env = process.env } = {}) {
+  let realExec;
+  try {
+    realExec = fs.realpathSync(execPath);
+  } catch {
+    return execPath;
+  }
+  const pathValue = env && typeof env.PATH === 'string' ? env.PATH : '';
+  for (const dir of pathValue.split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) {
+      continue;
+    }
+    const candidate = path.join(dir, 'node');
+    try {
+      if (fs.realpathSync(candidate) === realExec) {
+        return candidate;
+      }
+    } catch {
+      // 该目录下没有 node，继续查找
+    }
+  }
+  return execPath;
+}
+
 // 生成每 intervalMinutes 分钟（默认 10 分钟）及登录时运行一次的 launchd plist XML
 function buildLaunchdPlist({
   kitPath,
   home,
   intervalMinutes = 10,
-  nodePath = process.execPath,
   env = process.env,
+  nodePath = resolveStableNodePath({ env }),
 }) {
   const cliEntry = path.join(kitPath, 'cli', 'index.js');
+  const logPath = getLaunchdLogPath(home);
+  const codexHome =
+    env && typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim() !== ''
+      ? path.resolve(expandHome(env.CODEX_HOME.trim(), home))
+      : '';
+  const extraEnvLines = codexHome
+    ? ['    <key>CODEX_HOME</key>', `    <string>${escapeXml(codexHome)}</string>`]
+    : [];
   const intervalSeconds = Math.max(1, Math.round(Number(intervalMinutes) || 10)) * 60;
   const basePath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   const mergedPath =
@@ -54,6 +94,10 @@ function buildLaunchdPlist({
     '  <true/>',
     '  <key>StartInterval</key>',
     `  <integer>${intervalSeconds}</integer>`,
+    '  <key>StandardOutPath</key>',
+    `  <string>${escapeXml(logPath)}</string>`,
+    '  <key>StandardErrorPath</key>',
+    `  <string>${escapeXml(logPath)}</string>`,
     '  <key>EnvironmentVariables</key>',
     '  <dict>',
     '    <key>HOME</key>',
@@ -62,6 +106,7 @@ function buildLaunchdPlist({
     `    <string>${escapeXml(mergedPath)}</string>`,
     '    <key>GIT_TERMINAL_PROMPT</key>',
     '    <string>0</string>',
+    ...extraEnvLines,
     '  </dict>',
     '</dict>',
     '</plist>',
@@ -80,8 +125,8 @@ function registerLaunchdJob({
   home,
   intervalMinutes = 10,
   platform = process.platform,
-  nodePath = process.execPath,
   env = process.env,
+  nodePath = resolveStableNodePath({ env }),
   launchctlRunner,
 }) {
   if (platform !== 'darwin') {
@@ -90,6 +135,8 @@ function registerLaunchdJob({
 
   const plistPath = getLaunchAgentPlistPath(home);
   fs.mkdirSync(path.dirname(plistPath), { recursive: true });
+  // launchd 不会自动创建日志所在目录
+  fs.mkdirSync(path.dirname(getLaunchdLogPath(home)), { recursive: true });
   const xml = buildLaunchdPlist({ kitPath, home, intervalMinutes, nodePath, env });
   fs.writeFileSync(plistPath, xml, 'utf8');
 
@@ -195,6 +242,8 @@ function checkLaunchdStatus({
 module.exports = {
   LAUNCHD_LABEL,
   getLaunchAgentPlistPath,
+  getLaunchdLogPath,
+  resolveStableNodePath,
   buildLaunchdPlist,
   registerLaunchdJob,
   unregisterLaunchdJob,
