@@ -22,6 +22,7 @@ const {
 const { loadAdapters } = require('../cli/lib/adapters');
 const { ensureCodexWritableRoot } = require('../cli/lib/permissions');
 const { readState } = require('../cli/lib/state');
+const { writeMemoryReadme } = require('../cli/lib/readme');
 
 const KIT_ROOT = path.resolve(__dirname, '..');
 const TEST_GIT_ENV = {
@@ -84,6 +85,7 @@ function createEnv(t, { tools = ['claude-code'], setupHome, install = true, befo
   if (beforeCommit) {
     beforeCommit({ memDir, home });
   }
+  writeMemoryReadme(memDir);
   git(['add', '.'], memDir);
   git(['commit', '-m', 'init'], memDir);
   git(['remote', 'add', 'origin', bareRemote], memDir);
@@ -143,7 +145,10 @@ test('问题 11：sync 提交不运行用户钩子、不做 GPG 签名，且只�
   const res = await runSync({ home: ctx.home, env: ctx.env, kitPath: KIT_ROOT, platform: 'linux' });
   assert.equal(res.ok, true, res.message);
   assert.equal(res.pushed, true);
-  assert.equal(git(['show', '--name-only', '--format=', 'HEAD'], ctx.memDir), 'profile/identity.md');
+  assert.equal(
+    git(['show', '--name-only', '--format=', 'HEAD'], ctx.memDir),
+    'README.md\nprofile/identity.md'
+  );
 });
 
 test('问题 2：非本工具产生的本地提交含白名单外文件或密钥时阻断推送、保留本地提交并通知', async (t) => {
@@ -338,7 +343,7 @@ test('问题 8：被忽略目录中指向外部的软链接不阻断同步', asy
 
   const res = await runSync({ home: ctx.home, env: ctx.env, kitPath: KIT_ROOT, platform: 'linux' });
   assert.equal(res.ok, true, res.message);
-  assert.deepEqual(res.committedFiles, ['profile/identity.md']);
+  assert.deepEqual(res.committedFiles, ['README.md', 'profile/identity.md']);
 });
 
 test('问题 9：配置文件解析失败时报错带文件路径，且不改动任何文件、不写 local.json', (t) => {

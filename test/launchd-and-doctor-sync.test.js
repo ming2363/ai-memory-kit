@@ -10,6 +10,7 @@ const path = require('node:path');
 const { LAUNCHD_LABEL, getLaunchAgentPlistPath } = require('../cli/lib/launchd');
 const { appendSyncLog } = require('../cli/lib/sync-log');
 const { writeState, readState } = require('../cli/lib/state');
+const { writeMemoryReadme } = require('../cli/lib/readme');
 const { runCli } = require('../cli/index');
 
 const KIT_ROOT = path.resolve(__dirname, '..');
@@ -60,6 +61,7 @@ function setupRepo(root) {
   );
   fs.writeFileSync(path.join(memDir, 'rules', 'shared.md'), '默认中文。\n', 'utf8');
   fs.writeFileSync(path.join(memDir, 'profile', 'identity.md'), '# 概览\n测试。\n', 'utf8');
+  writeMemoryReadme(memDir);
 
   git(['add', '.'], memDir);
   git(['commit', '-m', 'init'], memDir);

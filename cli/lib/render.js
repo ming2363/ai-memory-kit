@@ -9,6 +9,7 @@ const { buildBlock, isBlockModified, upsertBlock } = require('./block');
 const { readLocalConfig, readState, writeState } = require('./state');
 const { backupFile, backupOriginalFile } = require('./backup');
 const { planToolSkillLinks, applyToolSkillLinks } = require('./links');
+const { writeMemoryReadme } = require('./readme');
 
 // 渲染所有启用工具的入口区块并同步 skills 链接
 function runRender({
@@ -187,10 +188,13 @@ function runRender({
     throw err;
   }
 
+  const readme = writeMemoryReadme(memory.memoryRoot);
+
   return {
     renderedTools,
     skippedTools,
     conflicts,
+    readme,
   };
 }
 

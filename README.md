@@ -201,6 +201,7 @@ timeline
 
 ```
 my-ai-memory/
+├── 🧠 README.md                   # 自动生成的"AI 眼中的我"总览
 ├── 🏷️ .ai-memory-repo             # 仓库身份标识，同步时校验
 ├── ⚙️ memory.config.json          # 启用的工具、同步间隔、提交身份
 ├── 📂 profile/

@@ -18,6 +18,7 @@ const {
 const { getLaunchdLogPath } = require('./launchd');
 const { readLocalConfig, readState, writeState } = require('./state');
 const { runRender } = require('./render');
+const { writeMemoryReadme } = require('./readme');
 
 // 整次同步超时上限：2 分钟（毫秒）
 const SYNC_TIMEOUT_MS = 2 * 60 * 1000;
@@ -371,6 +372,9 @@ async function runSync({
     // 若上轮未处于冲突态，执行第 3 步第二关内容检查与第 4 步本地提交；
     // 若上轮已记录冲突（conflict === true），按设计文档第 7.5 节第 5 步直接只重试 pull
     if (!inRecordedConflict) {
+      if (!dryRun) {
+        writeMemoryReadme(canonicalMemoryPath);
+      }
       const inspected = await inspectWorkspaceChanges({
         memoryPath: canonicalMemoryPath,
         gitEnv,

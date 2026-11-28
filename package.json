@@ -1,6 +1,6 @@
 {
   "name": "ai-memory-kit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "跨 AI 工具、跨电脑的个人记忆库命令行工具",
   "type": "commonjs",
   "engines": {

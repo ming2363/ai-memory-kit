@@ -9,6 +9,7 @@ const path = require('node:path');
 
 const { readState } = require('../cli/lib/state');
 const { runInstall } = require('../cli/lib/install');
+const { writeMemoryReadme } = require('../cli/lib/readme');
 const { FORBIDDEN_GIT_FLAGS, createBoundedRunner, runSync } = require('../cli/lib/sync');
 
 const KIT_ROOT = path.resolve(__dirname, '..');
@@ -62,6 +63,7 @@ function setupTwoMachines(t) {
   for (let i = 1; i <= 5; i += 1) {
     fs.writeFileSync(path.join(memA, 'projects', `p${i}.md`), `# P${i}\n`, 'utf8');
   }
+  writeMemoryReadme(memA);
 
   git(['add', '.'], memA);
   git(['commit', '-m', 'init memory'], memA);
@@ -170,7 +172,8 @@ test('双克隆同步冲突：执行 rebase --abort 保留本地提交、记录�
     '# 身份\n重点：人工合并电脑A与电脑B\n',
     'utf8'
   );
-  git(['add', 'profile/identity.md'], memB);
+  writeMemoryReadme(memB);
+  git(['add', 'profile/identity.md', 'README.md'], memB);
   execFileSync('git', ['rebase', '--continue'], {
     cwd: memB,
     env: { ...TEST_GIT_ENV, GIT_EDITOR: 'true' },
@@ -219,6 +222,7 @@ test('发现疑似密钥时不提交不推送并记录可疑文件与行号，�
   assert.equal(git(['rev-parse', 'HEAD'], memA), localShaBefore);
   assert.equal(git(['rev-parse', 'refs/heads/main'], bareRemote), remoteShaBefore);
   assert.deepEqual(readState(homeA).sync.secretFindings, [
+    { file: 'README.md', line: 16, rule: 'api-token' },
     { file: 'profile/identity.md', line: 3, rule: 'api-token' },
   ]);
 });
@@ -235,7 +239,7 @@ test('离线（网络不可用）时本轮只做本地提交，网络恢复后�
   assert.equal(offlineRes.ok, true);
   assert.equal(offlineRes.status, 'offline');
   assert.equal(offlineRes.pushed, false);
-  assert.deepEqual(offlineRes.committedFiles, ['profile/identity.md']);
+  assert.deepEqual(offlineRes.committedFiles, ['README.md', 'profile/identity.md']);
 
   // 本地已生成提交，远端尚无该提交
   const localHead = git(['rev-parse', 'HEAD'], memA);

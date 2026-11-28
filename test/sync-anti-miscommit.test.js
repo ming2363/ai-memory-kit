@@ -11,6 +11,7 @@ const { runInstall } = require('../cli/lib/install');
 const { runDoctor, formatDoctorReport } = require('../cli/lib/doctor');
 const { runSync } = require('../cli/lib/sync');
 const { readRecentSyncLogs } = require('../cli/lib/sync-log');
+const { writeMemoryReadme } = require('../cli/lib/readme');
 
 const KIT_ROOT = path.resolve(__dirname, '..');
 const TEST_GIT_ENV = {
@@ -75,6 +76,7 @@ function createInstalledEnv(t, { parentIsGitRepo = false, remoteOverrideUrl = nu
   for (let i = 1; i <= 26; i += 1) {
     fs.writeFileSync(path.join(memDir, 'projects', `proj-${i}.md`), `# 项目 ${i}\n`, 'utf8');
   }
+  writeMemoryReadme(memDir);
 
   git(['add', '.'], memDir);
   git(['commit', '-m', 'initial memory commit'], memDir);
@@ -208,7 +210,7 @@ test('白名单以外的文件：不暂存、不提交，在通知和日志中�
   // 白名单内文件正常提交并推送
   assert.equal(resStray.ok, true);
   assert.equal(resStray.pushed, true);
-  assert.deepEqual(resStray.committedFiles, ['profile/identity.md']);
+  assert.deepEqual(resStray.committedFiles, ['README.md', 'profile/identity.md']);
   assert.deepEqual(resStray.unwhitelistedFiles, ['unexpected-dump.txt']);
   assert.equal(countCommits(ctx.memDir), ctx.initialMemCount + 1);
   assert.equal(countCommits(ctx.bareRemote), ctx.initialBareCount + 1);
