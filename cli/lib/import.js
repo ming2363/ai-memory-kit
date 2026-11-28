@@ -61,6 +61,10 @@ function scanToolSkills(adapters, { memoryRoot, kitPath }) {
       if (!targetStat || !targetStat.isDirectory()) {
         continue;
       }
+      // 没有 SKILL.md 的目录不是 skill（例如 Claude 桌面端自管的 synced/），跳过
+      if (!fs.existsSync(path.join(entryPath, 'SKILL.md'))) {
+        continue;
+      }
 
       const realPath = fs.realpathSync(entryPath);
       // 跳过已经位于记忆库 skills/ 或框架 skills/ 下的目录

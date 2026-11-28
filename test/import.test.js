@@ -85,6 +85,9 @@ test('runImport 导入已有全局规则文件、按真实路径对软链接去�
   const brokenLinkPath = path.join(claudeSkillsDir, 'skip-maven-cli-validation');
   fs.symlinkSync(missingTarget, brokenLinkPath, 'dir');
 
+  // (e) 没有 SKILL.md 的目录（如 Claude 桌面端自管的 synced/）不应被当作 skill 询问
+  fs.mkdirSync(path.join(claudeSkillsDir, 'synced', 'bucket-a'), { recursive: true });
+
   // 4. 构造注入式问答函数：验证每个去重后的真实路径只被询问一次归属
   const askedSkillQuestions = [];
   const ask = (question) => {
