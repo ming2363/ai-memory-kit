@@ -1,0 +1,5 @@
+{
+  "id": "claude-code",
+  "rulesFile": "~/.claude/CLAUDE.md",
+  "skillsDir": "~/.claude/skills"
+}

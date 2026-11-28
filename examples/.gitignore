@@ -1,0 +1,19 @@
+.env
+.env.*
+*.key
+*.pem
+.DS_Store
+
+# AI 工具与笔记软件在工作区生成的目录和文件
+.obsidian/
+.claude/
+.codex/
+.agents/
+.agent/
+.gemini/
+.cursor/
+._*
+*.swo
+*.bak
+*.tmp
+*.orig

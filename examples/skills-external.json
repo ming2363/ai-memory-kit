@@ -1,0 +1,17 @@
+{
+  "skills": [
+    {
+      "name": "mermaid-topology-helper",
+      "source": "https://github.com/starwave-fictional/mermaid-topology-helper",
+      "install": "npx skills add starwave-fictional/mermaid-topology-helper",
+      "tools": ["claude-code", "codex"]
+    }
+  ],
+  "plugins": [
+    {
+      "name": "protocol-inspector",
+      "tool": "claude-code",
+      "install": "claude plugin install protocol-inspector"
+    }
+  ]
+}

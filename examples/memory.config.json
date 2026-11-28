@@ -1,0 +1,6 @@
+{
+  "tools": ["claude-code", "codex", "antigravity"],
+  "sync": { "intervalMinutes": 10 },
+  "skills": { "exclude": {} },
+  "author": { "name": "林远舟", "email": "lin@example.com" }
+}

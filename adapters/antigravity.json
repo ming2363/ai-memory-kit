@@ -1,0 +1,6 @@
+{
+  "id": "antigravity",
+  "rulesFile": "~/.gemini/GEMINI.md",
+  "skillsDir": "~/.gemini/config/skills",
+  "toolDir": "~/.gemini"
+}

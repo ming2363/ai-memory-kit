@@ -1,0 +1,5 @@
+{
+  "tools": ["claude-code", "codex", "antigravity"],
+  "sync": { "intervalMinutes": 10 },
+  "skills": { "exclude": {} }
+}
